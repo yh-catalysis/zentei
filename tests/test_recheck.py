@@ -111,3 +111,20 @@ def test_recheck_tells_only_what_each_break_newly_affects(data, capsys, monkeypa
     assert cli.main(["recheck", "pre_missing"]) == 1
     assert cli.main(["recheck", "--limit", "1", "pre_a", "pre_b"]) == 0
     assert "2 件のうち 2 件" in capsys.readouterr().out
+
+
+def test_prompt_carries_what_the_decisions_rejected_and_why():
+    s = fold(
+        [
+            ev(1, "premise.added", premise("pre_needs-data")),
+            ev(
+                2,
+                "decision.added",
+                decision("dec_no-block", [{"on": "pre_needs-data", "role": "rules_out", "alternative": "in app"}])
+                | {"alternatives": [{"option": "in app", "reason": "needs data"}, {"option": "CDN", "reason": "dns"}]},
+            ),
+        ]
+    )
+    prompt = rc.build_prompt(s.premises["pre_needs-data"], TODAY, s)
+    assert "却下した案: CDN（理由: dns）" in prompt
+    assert "却下した案: CDN" not in rc.build_prompt(s.premises["pre_needs-data"], TODAY)

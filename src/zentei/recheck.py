@@ -82,7 +82,19 @@ def targets(
     return sorted(chosen, key=lambda ps: (ps.premise.as_of or date.min, key(ps.premise.id)))
 
 
-def build_prompt(ps: st.PremiseState, today: date) -> str:
+def _decisions_on(state: st.State, premise_id: str) -> list[str]:
+    """The active decisions resting on the premise, with what they chose and what they rejected and why."""
+    lines = []
+    for ds in state.decisions.values():
+        d = ds.decision
+        if ds.status != "active" or not any(dep.on == premise_id for dep in state.dependencies(d)):
+            continue
+        lines.append(f"- 判断: {d.title}（採った案: {d.chosen}）")
+        lines += [f"  - 却下した案: {a.option}（理由: {a.reason}）" for a in d.alternatives]
+    return lines
+
+
+def build_prompt(ps: st.PremiseState, today: date, state: st.State | None = None) -> str:
     p = ps.premise
     lines = [
         f"今日は {today} である。次の前提が今も成り立つかを確かめる。",
@@ -93,6 +105,9 @@ def build_prompt(ps: st.PremiseState, today: date) -> str:
     ]
     if ps.evidence:
         lines.append(f"- 前の根拠: {ps.evidence}")
+    context = _decisions_on(state, p.id) if state else []
+    if context:
+        lines += ["", "この前提に依拠している判断（参考。判断の良し悪しは評価しない）:", *context]
     lines += [
         "",
         "返すもの:",
@@ -105,6 +120,8 @@ def build_prompt(ps: st.PremiseState, today: date) -> str:
         "- 「〜ことがある」「〜場合がある」という前提は、そうならなかった例があっても崩れない。"
         "そうなりうることを一次情報が否定したときだけ broken とする",
         "- 前提がある手段や製品について述べているとき、別の手段や製品で同じことができても、その前提は崩れない",
+        "- 上の判断で却下した案を使うことを前提にした反論では、broken としない。"
+        "却下した案は、別の理由ですでに使わないと決めている",
         "- 前提の文の一部だけが変わっていて、崩れる条件を満たさないときは holds とし、変わった点を evidence に書く",
         "- 前提が非公開のコード、設計、手元の環境、特定の組織の事情についてのもので、公開情報では確かめられないときは、"
         "調べずに unknown を返す",
@@ -143,8 +160,8 @@ class Verdict:
     event: Event | None
 
 
-def check(ps: st.PremiseState, run: Runner, model: str, today: date) -> Verdict:
-    output = run(build_prompt(ps, today))
+def check(ps: st.PremiseState, run: Runner, model: str, today: date, state: st.State | None = None) -> Verdict:
+    output = run(build_prompt(ps, today, state))
     sources = [s for s in output.get("sources", []) if s.strip()]
     evidence = " ".join([output["evidence"].strip(), *sources]).strip()
     if output["result"] == "unknown":

@@ -295,7 +295,7 @@ def cmd_recheck(args: argparse.Namespace) -> int:
     failed = 0
     for ps in chosen[:limit]:
         try:
-            verdict = rc.check(ps, run, args.model, today)
+            verdict = rc.check(ps, run, args.model, today, state)
         except (RuntimeError, OSError, ValueError, KeyError) as e:
             failed += 1
             print(f"失敗    `{ps.premise.id}`: {e}", file=sys.stderr)
