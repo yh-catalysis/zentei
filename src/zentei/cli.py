@@ -86,7 +86,9 @@ def _premise_line(ps: st.PremiseState) -> str:
     return line
 
 
-def _print_findings(state: st.State, findings: list[st.Finding]) -> None:
+def _print_findings(state: st.State, findings: list[st.Finding], limit: int | None = None, rest_hint: str = "") -> None:
+    """Decisions in each section are ordered by importance; past the limit, only their number is told."""
+
     def statement(record_id: str) -> str:
         if record_id in state.premises:
             return f"`{record_id}` {state.premises[record_id].premise.statement}"
@@ -102,12 +104,13 @@ def _print_findings(state: st.State, findings: list[st.Finding]) -> None:
         ("根拠が減った判断", lambda f: f.weakened and not f.needs_review),
         ("却下した案が復活しうる判断", lambda f: f.revivable),
     ]
+    key = st.importance(state)
     for title, pick in sections:
-        chosen = [f for f in findings if pick(f)]
+        chosen = sorted((f for f in findings if pick(f)), key=lambda f: key(f.decision.id))
         if not chosen:
             continue
         print(f"## {title}\n")
-        for f in chosen:
+        for f in chosen[:limit]:
             d = f.decision
             print(f"- `{d.id}` [{d.scope}] {d.title}: {d.chosen}")
             if title.startswith("却下"):
@@ -118,7 +121,13 @@ def _print_findings(state: st.State, findings: list[st.Finding]) -> None:
             else:
                 for cause in f.needs_review if title.startswith("見直し") else f.weakened:
                     print(f"  - {statement(cause)}")
+        _print_rest(len(chosen) - len(chosen[:limit]), rest_hint)
         print()
+
+
+def _print_rest(rest: int, hint: str) -> None:
+    if rest > 0:
+        print(f"- ほかに {rest} 件。{hint}" if hint else f"- ほかに {rest} 件")
 
 
 def cmd_impact(args: argparse.Namespace) -> int:
@@ -175,17 +184,20 @@ def cmd_context(args: argparse.Namespace) -> int:
     print("どれかを含む記録が、多く含む順に出る。\n")
     findings = [f for f in st.impact(state) if f.decision.scope == args.scope]
     if findings:
-        _print_findings(state, findings)
+        _print_findings(state, findings, args.limit, "全件は `zentei impact` で出る。")
     critical = {dep.on for d in active for dep in state.dependencies(d) if dep.strength == "critical"}
     groups = [
         ("確かめていない前提", lambda ps: ps.status == "unverified"),
         ("崩れたら判断の見直しが要る前提", lambda ps: ps.status == "holds" and ps.premise.id in critical),
     ]
+    key = st.importance(state)
     for title, pick in groups:
-        chosen = sorted((ps for ps in premises if pick(ps)), key=lambda ps: ps.premise.id)[: args.limit]
+        chosen = sorted((ps for ps in premises if pick(ps)), key=lambda ps: key(ps.premise.id))
         if chosen:
             print(f"## {title}\n")
-            print("\n".join(_premise_line(ps) for ps in chosen) + "\n")
+            print("\n".join(_premise_line(ps) for ps in chosen[: args.limit]))
+            _print_rest(len(chosen) - args.limit, f"全件は `zentei list --scope {args.scope}` で出る。")
+            print()
     return 0
 
 
@@ -193,7 +205,7 @@ def cmd_find(args: argparse.Namespace) -> int:
     """Records whose id or text contains any of the words, those containing more of them first.
 
     Whoever searches does not know how a record was worded, so a record is not required
-    to contain every word.
+    to contain every word. Among records containing as many, the more important come first.
     """
     _, state = _load(store.data_dir())
     words = {w.casefold() for w in args.words}
@@ -202,15 +214,16 @@ def cmd_find(args: argparse.Namespace) -> int:
         text = " ".join(t for t in texts if t).casefold()
         return sum(w in text for w in words)
 
-    found: list[tuple[int, str, str]] = []
+    key = st.importance(state)
+    found: list[tuple[int, tuple, str]] = []
     for ps in state.premises.values():
         p = ps.premise
         if (not args.scope or p.scope == args.scope) and (n := hits(p.id, p.statement, p.breaks_when)):
-            found.append((-n, p.id, f"{_premise_line(ps)} [{p.scope}]"))
+            found.append((-n, key(p.id), f"{_premise_line(ps)} [{p.scope}]"))
     for ds in state.decisions.values():
         d = ds.decision
         if (not args.scope or d.scope == args.scope) and (n := hits(d.id, d.title, d.chosen)):
-            found.append((-n, d.id, f"- [判断] `{d.id}` [{d.scope}] {d.title}: {d.chosen}"))
+            found.append((-n, key(d.id), f"- [判断] `{d.id}` [{d.scope}] {d.title}: {d.chosen}"))
     if not found:
         print("該当する記録はありません")
         return 0
@@ -278,13 +291,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("context", help="エージェントに読ませる、リポジトリごとの要約")
     p.add_argument("--scope", help="owner/name。省くと、作業ディレクトリの origin から決める")
-    p.add_argument("--limit", type=int, default=30, help="見出しごとの件数の上限")
+    p.add_argument("--limit", type=int, default=5, help="見出しごとの件数の上限")
     p.set_defaults(func=cmd_context)
 
     p = sub.add_parser("find", help="言葉で前提と判断を探す（多くの言葉を含むものから順に出す）")
     p.add_argument("words", nargs="+")
     p.add_argument("--scope", help="owner/name、または global")
-    p.add_argument("--limit", type=int, default=20, help="件数の上限")
+    p.add_argument("--limit", type=int, default=10, help="件数の上限")
     p.set_defaults(func=cmd_find)
 
     p = sub.add_parser("harvest", help="意思決定ドキュメントやメモリから、前提と判断を抜き出して取り込む")

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import date
 
 from pydantic import ValidationError
 
@@ -28,6 +30,7 @@ class PremiseState:
     premise: Premise
     status: PremiseStatus
     evidence: str | None = None
+    recorded: date | None = None
 
 
 @dataclass
@@ -35,6 +38,7 @@ class DecisionState:
     decision: Decision
     status: DecisionStatus = "active"
     superseded_by: str | None = None
+    recorded: date | None = None
 
 
 @dataclass
@@ -109,9 +113,10 @@ def apply(state: State, event: Event) -> None:
     match p:
         case Premise():
             verified = p.as_of is not None or p.kind == "value"
-            state.premises[p.id] = PremiseState(p, "holds" if verified else "unverified", p.evidence)
+            status = "holds" if verified else "unverified"
+            state.premises[p.id] = PremiseState(p, status, p.evidence, recorded=event.at.date())
         case Decision():
-            state.decisions[p.id] = DecisionState(p)
+            state.decisions[p.id] = DecisionState(p, recorded=event.at.date())
         case PremiseChecked():
             target = state.premises[state.resolve(p.premise)]
             target.status = p.result
@@ -192,6 +197,34 @@ def impact(state: State, assume_broken: Iterable[str] = ()) -> list[Finding]:
                 changed = True
 
     return [f for f in findings.values() if f.needs_review or f.weakened or f.revivable]
+
+
+def importance(state: State) -> Callable[[str], tuple]:
+    """A sort key that puts first the records more active decisions rest on, then the newer ones.
+
+    How many decisions rest on a record stands in for how much a break would cost.
+    A premise is dated by when it was last confirmed, or else when it was recorded;
+    a decision by when it was made, or else when it was recorded.
+    """
+    relied: Counter[str] = Counter()
+    for ds in state.decisions.values():
+        if ds.status == "active":
+            relied.update({dep.on for dep in state.dependencies(ds.decision)})
+
+    def day(record_id: str) -> date | None:
+        if record_id in state.premises:
+            ps = state.premises[record_id]
+            return ps.premise.as_of or ps.recorded
+        if record_id in state.decisions:
+            ds = state.decisions[record_id]
+            return ds.decision.decided_on or ds.recorded
+        return None
+
+    def key(record_id: str) -> tuple:
+        d = day(record_id)
+        return (-relied[record_id], -d.toordinal() if d else 0, record_id)
+
+    return key
 
 
 def in_scope(state: State, scope: str) -> tuple[list[PremiseState], list[DecisionState]]:
