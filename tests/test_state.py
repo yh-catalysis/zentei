@@ -257,3 +257,42 @@ def test_context_outside_a_repository_prints_nothing(data, capsys, monkeypatch):
     monkeypatch.chdir(data)
     assert cli.main(["context"]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_context_keeps_the_premises_more_decisions_rest_on_and_tells_what_it_left_out(data, capsys):
+    items = [
+        {"type": "premise.added", "data": premise("pre_a-unused", as_of=None, scope="o/r")},
+        {"type": "premise.added", "data": premise("pre_m-old", as_of=None, scope="o/r")},
+        {"type": "premise.added", "data": premise("pre_m-new", as_of=None, scope="o/r")},
+        {"type": "premise.added", "data": premise("pre_z-shared", as_of=None, scope="o/r")},
+        {"type": "decision.added", "data": decision("dec_1", [{"on": "pre_z-shared"}, {"on": "pre_m-old"}])},
+        {"type": "decision.added", "data": decision("dec_2", [{"on": "pre_z-shared"}, {"on": "pre_m-new"}])},
+        {"type": "premise.checked", "data": {"premise": "pre_m-new", "result": "holds", "as_of": "2026-03-01"}},
+        {"type": "premise.checked", "data": {"premise": "pre_m-old", "result": "holds", "as_of": "2026-02-01"}},
+    ]
+    assert cli.main(["apply", write(data / "in.json", items)]) == 0
+    capsys.readouterr()
+    assert cli.main(["context", "--scope", "o/r", "--limit", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "pre_z-shared" in out and "pre_a-unused" not in out
+    assert "ほかに 1 件。全件は `zentei list --scope o/r` で出る。" in out
+
+    assert cli.main(["find", "pre_m"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "pre_m-new" in lines[0] and "pre_m-old" in lines[1]
+
+
+def test_context_limits_the_decisions_up_for_review(data, capsys):
+    items = [
+        {"type": "premise.added", "data": premise("pre_a")},
+        {"type": "decision.added", "data": decision("dec_1", [{"on": "pre_a", "strength": "critical"}])},
+        {"type": "decision.added", "data": decision("dec_2", [{"on": "pre_a", "strength": "critical"}])},
+        {"type": "decision.added", "data": decision("dec_3", [{"on": "dec_2", "strength": "critical"}])},
+    ]
+    assert cli.main(["apply", write(data / "in.json", items)]) == 0
+    assert cli.main(["check", "pre_a", "broken"]) == 0
+    capsys.readouterr()
+    assert cli.main(["context", "--scope", "o/r", "--limit", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "`dec_2`" in out and "`dec_1`" not in out
+    assert "ほかに 2 件。全件は `zentei impact` で出る。" in out
