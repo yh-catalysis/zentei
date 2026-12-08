@@ -1,0 +1,100 @@
+import json
+import subprocess
+
+import pytest
+
+from zentei import cli, leak
+
+CTX = leak.Context(
+    repo="me/public-tool",
+    private_repos=["me/public-tool", "client/secret-app", "me/notes"],
+    records={"pre_secret-app-budget": "月の予算は 200 ドルまでである"},
+    personal=["/home/someone", "someone@example.com"],
+)
+
+
+def quotes(text):
+    return [f.quote for f in leak.scan(text, CTX)]
+
+
+def test_scan_finds_names_records_and_personal_details():
+    assert quotes("see client/secret-app#3") == ["client/secret-app"]
+    assert quotes("the secret-app deploy") == ["secret-app"]
+    assert quotes("pre_secret-app-budget による") == ["pre_secret-app-budget"]
+    assert quotes("前提: 月の予算は 200 ドルまでである。") == ["月の予算は 200 ドルまでである"]
+    assert quotes("cd /home/someone/x") == ["/home/someone"]
+    assert quotes("https://claude.ai/code/session_01abc") == ["claude.ai/code/session_"]
+
+
+def test_scan_leaves_the_own_repository_and_plain_words_alone():
+    assert quotes("me/public-tool の README と notes を直す") == []
+    assert quotes("secret-apps と mysecret-app は別の言葉") == []
+
+
+@pytest.mark.parametrize(
+    "command,kind",
+    [
+        ("ls", None),
+        ('git commit -m "x"', "commit"),
+        ("git -C sub push -u origin b", "push"),
+        ("gh pr create --title t --body b", "gh"),
+        ("gh issue comment 3 --body-file note.md", "gh"),
+        ("gh pr view 3", None),
+    ],
+)
+def test_outgoing_recognises_commands_that_send_text_out(tmp_path, command, kind):
+    (tmp_path / "sub").mkdir()
+    out = leak.outgoing(command, tmp_path)
+    assert (out is None) == (kind is None)
+
+
+def test_outgoing_reads_body_files_and_staged_additions(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("added line\n")
+    subprocess.run(["git", "add", "a.txt"], cwd=tmp_path, check=True)
+    (tmp_path / "body.md").write_text("from the file")
+    out = leak.outgoing("cd . && git commit -F body.md", tmp_path)
+    assert "from the file" in out.prose and out.diff == ["added line"]
+
+
+def test_review_keeps_only_quoted_findings():
+    found = leak.review(
+        "t", "me/r", lambda _: {"findings": [{"quote": "q", "reason": "r"}, {"quote": "", "reason": "x"}]}
+    )
+    assert [(f.quote, f.reason) for f in found] == [("q", "r")]
+
+
+@pytest.fixture
+def hooked(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZENTEI_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(leak, "is_public", lambda repo: repo == "me/public-tool")
+    monkeypatch.setattr(leak, "private_repos", lambda: CTX.private_repos)
+    monkeypatch.setattr(leak, "personal_strings", lambda: CTX.personal)
+    monkeypatch.setattr(leak, "model_runner", lambda model: lambda _: {"findings": [{"quote": "q", "reason": "r"}]})
+
+    def run(command, capsys, *extra):
+        event = {"cwd": str(tmp_path), "tool_input": {"command": command}}
+        monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(event)))
+        assert cli.main(["leakcheck", "--hook", *extra]) == 0
+        captured = capsys.readouterr()
+        run.err = captured.err
+        return json.loads(captured.out)["hookSpecificOutput"]["permissionDecision"] if captured.out else None
+
+    return run
+
+
+def test_hook_denies_exact_matches_and_asks_about_model_findings(hooked, capsys):
+    assert hooked("gh pr create -R me/public-tool --body 'about client/secret-app'", capsys) == "deny"
+    assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys) == "ask"
+    assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys, "--no-model") is None
+    assert hooked("gh pr create -R me/notes --body 'about client/secret-app'", capsys) is None
+    assert hooked("echo hi", capsys) is None
+
+
+def test_hook_lets_the_command_through_when_it_cannot_check(hooked, capsys, monkeypatch):
+    def broken(repo):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(leak, "is_public", broken)
+    assert hooked("gh pr create -R me/public-tool --body 'about client/secret-app'", capsys) is None
+    assert "通します" in hooked.err
