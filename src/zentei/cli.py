@@ -11,9 +11,9 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from zentei import harvest as hv
+from zentei import leak, store
 from zentei import recheck as rc
 from zentei import state as st
-from zentei import store
 from zentei.model import GLOBAL, Event
 
 STATUS_LABEL = {"holds": "成立", "broken": "崩れた", "unverified": "未確認"}
@@ -316,6 +316,68 @@ def cmd_recheck(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _report(findings: list[leak.Finding]) -> str:
+    seen, lines = set(), []
+    for f in findings:
+        if (f.quote, f.reason) not in seen:
+            seen.add((f.quote, f.reason))
+            lines.append(f"- 「{f.quote}」: {f.reason}")
+    return "\n".join(lines)
+
+
+def _leak_findings(repo: str, prose: list[str], diff: list[str], model: str | None) -> tuple[list, list]:
+    _, state = _load(store.data_dir())
+    ctx = leak.context_for(repo, state, leak.private_repos(), leak.personal_strings())
+    exact = [f for text in prose + diff for f in leak.scan(text, ctx)]
+    judged = []
+    if model and not exact and prose:
+        judged = leak.review("\n\n".join(prose), repo, leak.model_runner(model))
+    return exact, judged
+
+
+def _hook_decision(decision: str, reason: str) -> None:
+    output = {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}
+    print(json.dumps({"hookSpecificOutput": output}, ensure_ascii=False))
+
+
+def cmd_leakcheck(args: argparse.Namespace) -> int:
+    """Exact matches are refused; what only the model finds is put to the person, since it can be wrong.
+
+    Anything that keeps the check from running lets the command through: the check must not stop work.
+    """
+    model = None if args.no_model else args.model
+    if args.hook:
+        try:
+            event = json.loads(sys.stdin.read())
+            out = leak.outgoing(event.get("tool_input", {}).get("command", ""), Path(event.get("cwd") or "."))
+            if not out or not out.repo or not leak.is_public(out.repo):
+                return 0
+            exact, judged = _leak_findings(out.repo, out.prose, out.diff, model)
+        except Exception as e:  # noqa: BLE001 - see the docstring
+            print(f"zentei leakcheck: 調べられなかったので通します: {e}", file=sys.stderr)
+            return 0
+        head = f"公開リポジトリ {out.repo} に出す文章に、公開してはいけない可能性のある箇所があります。"
+        if exact:
+            _hook_decision("deny", f"{head}書き直してから実行してください。\n{_report(exact)}")
+        elif judged:
+            _hook_decision("ask", f"{head}モデルの判定なので誤りもありえます。\n{_report(judged)}")
+        return 0
+    repo = args.repo or store.scope_of(Path.cwd())
+    if not repo:
+        print("リポジトリが分かりません。--repo で指定してください", file=sys.stderr)
+        return 2
+    texts = [Path(f).read_text(encoding="utf-8") if f != "-" else sys.stdin.read() for f in args.files or ["-"]]
+    exact, judged = _leak_findings(repo, texts, [], model)
+    if not exact and not judged:
+        print("見つかりませんでした")
+        return 0
+    if exact:
+        print(f"## 一致したもの\n\n{_report(exact)}\n")
+    if judged:
+        print(f"## モデルが挙げたもの\n\n{_report(judged)}\n")
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zentei", description="判断が依拠する前提を記録し、影響を照会する")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -359,6 +421,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", default="sonnet")
     p.add_argument("--dry-run", action="store_true", help="調べた結果を出すだけで、記録しない")
     p.set_defaults(func=cmd_recheck)
+
+    p = sub.add_parser("leakcheck", help="公開リポジトリに出す文章から、非公開の情報を見つける")
+    p.add_argument("files", nargs="*", help="調べる文章のファイル。省くと標準入力")
+    p.add_argument("--repo", help="書く先の owner/name。省くと作業ディレクトリの origin から決める")
+    p.add_argument(
+        "--hook", action="store_true", help="Claude Code の PreToolUse フックとして、標準入力のイベントを調べる"
+    )
+    p.add_argument("--model", default="haiku", help="一致では見つからない箇所を探すモデル")
+    p.add_argument("--no-model", action="store_true", help="モデルで探さず、一致だけを調べる")
+    p.set_defaults(func=cmd_leakcheck)
 
     p = sub.add_parser("harvest", help="意思決定ドキュメントやメモリから、前提と判断を抜き出して取り込む")
     p.add_argument("files", nargs="+")
