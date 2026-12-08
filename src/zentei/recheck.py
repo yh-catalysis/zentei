@@ -8,6 +8,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
 from zentei import state as st
@@ -33,12 +34,41 @@ SYSTEM = (
     "前提が今も成り立つかを、Web の公開情報で確かめる。"
     "公式の文書、料金表、変更履歴のような一次情報を優先する。"
     "根拠の URL を開いて読んだうえで決める。決められなければ unknown を返す。"
+    "broken は、前提の文そのものが否定されたときだけに使う。"
 )
 
 
-def targets(state: st.State, today: date, older_than: int, scope: str | None) -> list[st.PremiseState]:
-    """Facts never confirmed, or confirmed before the cutoff: the oldest first, then the more relied on."""
+class Unknowns:
+    """Premises that came back undecided, and when, so later runs skip them for a while.
+
+    Kept per machine, like events; every machine's file is read.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.dir = root / "recheck"
+        self.path = self.dir / f"{store.machine_name()}.json"
+        self.seen: dict[str, date] = {}
+        for f in sorted(self.dir.glob("*.json")):
+            for pid, day in json.loads(f.read_text("utf-8")).items():
+                self.seen[pid] = max(self.seen.get(pid, date.min), date.fromisoformat(day))
+
+    def record(self, premise_id: str, day: date) -> None:
+        own = json.loads(self.path.read_text("utf-8")) if self.path.exists() else {}
+        own[premise_id] = day.isoformat()
+        self.seen[premise_id] = day
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(own, ensure_ascii=False, indent=1, sort_keys=True) + "\n", "utf-8")
+
+
+def targets(
+    state: st.State, today: date, older_than: int, scope: str | None, undecided: dict[str, date] | None = None
+) -> list[st.PremiseState]:
+    """Facts never confirmed, or confirmed before the cutoff: the oldest first, then the more relied on.
+
+    Those that came back undecided after the cutoff are left out: public sources will hardly say more so soon.
+    """
     cutoff = today - timedelta(days=older_than)
+    undecided = undecided or {}
     key = st.importance(state)
     chosen = [
         ps
@@ -47,6 +77,7 @@ def targets(state: st.State, today: date, older_than: int, scope: str | None) ->
         and ps.status != "broken"
         and (ps.premise.as_of is None or ps.premise.as_of < cutoff)
         and (not scope or ps.premise.scope in (scope, GLOBAL))
+        and undecided.get(ps.premise.id, date.min) < cutoff
     ]
     return sorted(chosen, key=lambda ps: (ps.premise.as_of or date.min, key(ps.premise.id)))
 
@@ -69,7 +100,14 @@ def build_prompt(ps: st.PremiseState, today: date) -> str:
         "- evidence: 決めた理由を1〜2文で。根拠にした記述の要点を含める",
         "- sources: 読んで根拠にした URL",
         "",
-        "前提の文の一部だけが変わっていて、崩れる条件を満たさないときは holds とし、変わった点を evidence に書く。",
+        "判定の決まり:",
+        "- broken は、一次情報が前提の文そのものを否定したときだけに使う",
+        "- 「〜ことがある」「〜場合がある」という前提は、そうならなかった例があっても崩れない。"
+        "そうなりうることを一次情報が否定したときだけ broken とする",
+        "- 前提がある手段や製品について述べているとき、別の手段や製品で同じことができても、その前提は崩れない",
+        "- 前提の文の一部だけが変わっていて、崩れる条件を満たさないときは holds とし、変わった点を evidence に書く",
+        "- 前提が非公開のコード、設計、手元の環境、特定の組織の事情についてのもので、公開情報では確かめられないときは、"
+        "調べずに unknown を返す",
     ]
     return "\n".join(lines)
 

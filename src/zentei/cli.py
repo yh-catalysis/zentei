@@ -266,20 +266,34 @@ def cmd_harvest(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _finding_key(f: st.Finding) -> tuple:
+    revivable = tuple(sorted((option, tuple(causes)) for option, causes in f.revivable.items()))
+    return (f.decision.id, tuple(f.needs_review), tuple(f.weakened), revivable)
+
+
 def cmd_recheck(args: argparse.Namespace) -> int:
     """Check one premise at a time, and write each result before moving to the next."""
     root = store.data_dir()
     _, state = _load(root)
     today = date.today()
-    chosen = rc.targets(state, today, args.older_than, args.scope)
+    unknowns = rc.Unknowns(root)
+    if args.premise:
+        missing = [pid for pid in args.premise if state.resolve(pid) not in state.premises]
+        if missing:
+            print(f"unknown premises: {missing}", file=sys.stderr)
+            return 1
+        chosen = [state.premises[state.resolve(pid)] for pid in args.premise]
+    else:
+        chosen = rc.targets(state, today, args.older_than, args.scope, unknowns.seen)
     if not chosen:
         print("調べ直す前提はありません")
         return 0
-    print(f"対象 {len(chosen)} 件のうち {min(len(chosen), args.limit)} 件を調べます")
+    limit = len(chosen) if args.premise else args.limit
+    print(f"対象 {len(chosen)} 件のうち {min(len(chosen), limit)} 件を調べます")
     run = rc.web_runner(args.model)
     label = {"holds": "成立", "broken": "崩れた", "unknown": "不明"}
     failed = 0
-    for ps in chosen[: args.limit]:
+    for ps in chosen[:limit]:
         try:
             verdict = rc.check(ps, run, args.model, today)
         except (RuntimeError, OSError, ValueError, KeyError) as e:
@@ -288,11 +302,17 @@ def cmd_recheck(args: argparse.Namespace) -> int:
             continue
         print(f"{label[verdict.result]:<6}`{ps.premise.id}` {ps.premise.statement}")
         print(f"        {verdict.evidence}")
-        if verdict.event and not args.dry_run:
-            store.append_events(root, [verdict.event])
-            st.apply(state, verdict.event)
-            if verdict.result == "broken":
-                _print_findings(state, st.impact(state, [ps.premise.id]))
+        if args.dry_run:
+            continue
+        if not verdict.event:
+            unknowns.record(ps.premise.id, today)
+            continue
+        before = {_finding_key(f) for f in st.impact(state)}
+        store.append_events(root, [verdict.event])
+        st.apply(state, verdict.event)
+        new = [f for f in st.impact(state) if _finding_key(f) not in before]
+        if new:
+            _print_findings(state, new)
     return 1 if failed else 0
 
 
@@ -332,9 +352,10 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_find)
 
     p = sub.add_parser("recheck", help="確かめた日が古い外の事実を、Web で調べ直して記録する")
+    p.add_argument("premise", nargs="*", help="調べ直す前提。指定すると、崩れた前提も含めてこれだけを調べる")
     p.add_argument("--scope", help="owner/name。そのリポジトリの前提と、共通の前提だけを調べる")
     p.add_argument("--older-than", type=int, default=90, help="これより前（日数）に確かめた前提を対象にする")
-    p.add_argument("--limit", type=int, default=5, help="1回に調べる件数")
+    p.add_argument("--limit", type=int, default=5, help="1回に調べる件数。前提を指定したときは使わない")
     p.add_argument("--model", default="sonnet")
     p.add_argument("--dry-run", action="store_true", help="調べた結果を出すだけで、記録しない")
     p.set_defaults(func=cmd_recheck)
