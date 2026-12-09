@@ -349,18 +349,23 @@ def cmd_leakcheck(args: argparse.Namespace) -> int:
     if args.hook:
         try:
             event = json.loads(sys.stdin.read())
-            out = leak.outgoing(event.get("tool_input", {}).get("command", ""), Path(event.get("cwd") or "."))
-            if not out or not out.repo or not leak.is_public(out.repo):
-                return 0
-            exact, judged = _leak_findings(out.repo, out.prose, out.diff, model)
+            outs = leak.outgoing(event.get("tool_input", {}).get("command", ""), Path(event.get("cwd") or "."))
+            found = []
+            for out in outs:
+                if out.repo and leak.is_public(out.repo):
+                    found.append((out.repo, *_leak_findings(out.repo, out.prose, out.diff, model)))
         except Exception as e:  # noqa: BLE001 - see the docstring
             print(f"zentei leakcheck: 調べられなかったので通します: {e}", file=sys.stderr)
             return 0
-        head = f"公開リポジトリ {out.repo} に出す文章に、公開してはいけない可能性のある箇所があります。"
+        exact = [(repo, ex) for repo, ex, _ in found if ex]
+        judged = [(repo, ju) for repo, _, ju in found if ju]
+        head = "公開リポジトリ {} に出す文章に、公開してはいけない可能性のある箇所があります。"
         if exact:
-            _hook_decision("deny", f"{head}書き直してから実行してください。\n{_report(exact)}")
+            body = "\n".join(f"{head.format(repo)}\n{_report(ex)}" for repo, ex in exact)
+            _hook_decision("deny", f"{body}\n書き直してから実行してください。")
         elif judged:
-            _hook_decision("ask", f"{head}モデルの判定なので誤りもありえます。\n{_report(judged)}")
+            body = "\n".join(f"{head.format(repo)}\n{_report(ju)}" for repo, ju in judged)
+            _hook_decision("ask", f"{body}\nモデルの判定なので誤りもありえます。")
         return 0
     repo = args.repo or store.scope_of(Path.cwd())
     if not repo:

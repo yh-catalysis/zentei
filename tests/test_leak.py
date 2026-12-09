@@ -1,5 +1,6 @@
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -44,8 +45,7 @@ def test_scan_leaves_the_own_repository_and_plain_words_alone():
 )
 def test_outgoing_recognises_commands_that_send_text_out(tmp_path, command, kind):
     (tmp_path / "sub").mkdir()
-    out = leak.outgoing(command, tmp_path)
-    assert (out is None) == (kind is None)
+    assert bool(leak.outgoing(command, tmp_path)) == (kind is not None)
 
 
 def test_outgoing_reads_body_files_and_staged_additions(tmp_path):
@@ -53,8 +53,23 @@ def test_outgoing_reads_body_files_and_staged_additions(tmp_path):
     (tmp_path / "a.txt").write_text("added line\n")
     subprocess.run(["git", "add", "a.txt"], cwd=tmp_path, check=True)
     (tmp_path / "body.md").write_text("from the file")
-    out = leak.outgoing("cd . && git commit -F body.md", tmp_path)
+    [out] = leak.outgoing("cd . && git commit -F body.md", tmp_path)
     assert "from the file" in out.prose and out.diff == ["added line"]
+
+
+def test_outgoing_follows_cd_in_the_middle_of_the_command(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    command = "cd a && python x.py pre_secret-app-budget && cd ../b && git commit -m m; cd && gh pr create -R o/r"
+    places = {out.cwd: out.repo for out in leak.outgoing(command, tmp_path)}
+    assert set(places) == {(tmp_path / "b").resolve(), Path.home().resolve()}
+    assert places[Path.home().resolve()] == "o/r"
+
+
+def test_outgoing_splits_writes_to_different_repositories(tmp_path):
+    (tmp_path / "a").mkdir()
+    outs = leak.outgoing("git -C a commit -m x && git push", tmp_path)
+    assert sorted(o.cwd for o in outs) == [tmp_path.resolve(), (tmp_path / "a").resolve()]
 
 
 def test_review_keeps_only_quoted_findings():
@@ -89,6 +104,14 @@ def test_hook_denies_exact_matches_and_asks_about_model_findings(hooked, capsys)
     assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys, "--no-model") is None
     assert hooked("gh pr create -R me/notes --body 'about client/secret-app'", capsys) is None
     assert hooked("echo hi", capsys) is None
+
+
+def test_hook_skips_a_private_write_after_public_work(hooked, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(leak.store, "scope_of", lambda cwd: "me/notes" if cwd.name == "notes" else "me/public-tool")
+    (tmp_path / "notes").mkdir()
+    command = "echo pre_secret-app-budget && cd notes && git commit -m 'client/secret-app'"
+    assert hooked(command, capsys) is None
+    assert hooked("cd notes && git commit -m x && cd .. && git commit -m 'client/secret-app'", capsys) == "deny"
 
 
 def test_hook_lets_the_command_through_when_it_cannot_check(hooked, capsys, monkeypatch):

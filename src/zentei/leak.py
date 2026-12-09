@@ -28,7 +28,8 @@ RECORD_ID = re.compile(r"\b(?:pre|dec)_[a-z0-9]+(?:-[a-z0-9]+)*\b")
 GIT_COMMIT = re.compile(r"\bgit\b(?:\s+-C\s+(\S+))?\s+commit\b")
 GIT_PUSH = re.compile(r"\bgit\b(?:\s+-C\s+(\S+))?\s+push\b")
 GH_WRITE = re.compile(r"\bgh\s+(?:(?:pr|issue)\s+(?:create|edit|comment|review)|release\s+(?:create|edit))\b")
-LEADING_CD = re.compile(r"^\s*cd\s+(\S+)\s*&&")
+# a `cd` at the start of the command or after &&, ;, ||, a newline or an opening parenthesis
+CD = re.compile(r"(?:^|&&|;|\|\||\n|\()\s*cd(?:\s+([^\s;&|)]+))?(?=\s*(?:$|&&|;|\|\||\n|\)))")
 GH_REPO = re.compile(r"(?:-R|--repo)[\s=]+(\S+)")
 BODY_FILE = re.compile(r"(?:--body-file|-F|--file|--notes-file)[\s=]+(\S+)")
 
@@ -165,20 +166,45 @@ def _added_lines(patch: str) -> str:
     return "\n".join(line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++"))
 
 
-def outgoing(command: str, cwd: Path) -> Outgoing | None:
-    """What the command sends out, or None if it sends nothing worth checking."""
-    commit, push, gh = GIT_COMMIT.search(command), GIT_PUSH.search(command), GH_WRITE.search(command)
-    if not (commit or push or gh):
-        return None
-    if m := LEADING_CD.match(command):
-        cwd = (cwd / os.path.expanduser(m.group(1))).resolve()
-    git_c = (commit or push).group(1) if (commit or push) else None
-    if git_c:
-        cwd = (cwd / os.path.expanduser(git_c)).resolve()
-    repo = None
-    if gh and (m := GH_REPO.search(command)):
-        repo = m.group(1)
-    repo = repo or store.scope_of(cwd)
+def _cwd_at(command: str, cwd: Path, position: int) -> Path:
+    """The directory the shell is in at `position`, following every `cd` before it."""
+    for m in CD.finditer(command[:position]):
+        target = m.group(1)
+        cwd = (cwd / os.path.expanduser(target.strip("'\"") if target else "~")).resolve()
+    return cwd
+
+
+def _segment_end(command: str, start: int) -> int:
+    ends = [i for sep in ("&&", ";", "||", "\n") if (i := command.find(sep, start)) != -1]
+    return min(ends, default=len(command))
+
+
+def outgoing(command: str, cwd: Path) -> list[Outgoing]:
+    """What the command sends out, one entry per repository it writes to.
+
+    Each write is placed in the directory the `cd`s before it lead to, so work done
+    in one repository is not taken for text sent to another.
+    """
+    writes = sorted(
+        [("commit", m) for m in GIT_COMMIT.finditer(command)]
+        + [("push", m) for m in GIT_PUSH.finditer(command)]
+        + [("gh", m) for m in GH_WRITE.finditer(command)],
+        key=lambda w: w[1].start(),
+    )
+    by_repo: dict[tuple[str | None, Path], set[str]] = {}
+    for kind, m in writes:
+        here = _cwd_at(command, cwd, m.start())
+        if kind != "gh" and m.group(1):
+            here = (here / os.path.expanduser(m.group(1))).resolve()
+        repo = None
+        if kind == "gh" and (r := GH_REPO.search(command, m.end(), _segment_end(command, m.end()))):
+            repo = r.group(1)
+        by_repo.setdefault((repo or store.scope_of(here), here), set()).add(kind)
+    return [_outgoing(command, repo, here, kinds) for (repo, here), kinds in by_repo.items()]
+
+
+def _outgoing(command: str, repo: str | None, cwd: Path, kinds: set[str]) -> Outgoing:
+    commit, push = "commit" in kinds, "push" in kinds
     prose = [command]
     for name in BODY_FILE.findall(command):
         path = (cwd / os.path.expanduser(name.strip("'\""))).resolve()
