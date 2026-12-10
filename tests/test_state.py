@@ -236,7 +236,8 @@ def test_context_points_to_shared_premises_in_a_repository_without_records(data,
     assert cli.main(["apply", write(data / "in.json", [{"type": "premise.added", "data": premise("pre_a")}])]) == 0
     capsys.readouterr()
     assert cli.main(["context", "--scope", "x/y"]) == 0
-    assert "zentei find" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "zentei find" in out and "前提を記録するとき" in out
 
 
 @pytest.mark.parametrize(

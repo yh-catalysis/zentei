@@ -157,6 +157,16 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+# Records are written from every repository, so the rules for writing one travel with the summary.
+PREMISE_RULES = """\
+前提を記録するときは、次を守ること（詳しくは zentei の README の「前提の線引き」）。
+- 判断自身の理由、判断や却下した案から当然に出てくる帰結は、前提にしない。
+- 今ある実装や設定で、別の判断がその上に立っているものは前提にする。
+- 誰か、どのアプリか、何の数字かを省かずに書く。振る舞いの見込みは言い切らず「〜することがある」と書く。
+- 今の事実と食い違って見えても、文が曖昧なだけなら崩れたとせず、取り下げて具体的な文に書き直す。
+"""
+
+
 def cmd_context(args: argparse.Namespace) -> int:
     """A short summary for a coding agent to read at the start of work in one repository.
 
@@ -183,6 +193,7 @@ def cmd_context(args: argparse.Namespace) -> int:
     print("言葉は、話題に出てくる環境・サービス・道具・関数の名前を3〜6語並べる。")
     print("例: `zentei find docker postgres healthcheck compose`")
     print("どれかを含む記録が、多く含む順に出る。\n")
+    print(PREMISE_RULES)
     findings = [f for f in st.impact(state) if f.decision.scope == args.scope]
     if findings:
         _print_findings(state, findings, args.limit, "全件は `zentei impact` で出る。")
