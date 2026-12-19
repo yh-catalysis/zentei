@@ -57,6 +57,15 @@ def test_outgoing_reads_body_files_and_staged_additions(tmp_path):
     assert "from the file" in out.prose and out.diff == ["added line"]
 
 
+def test_outgoing_leaves_out_paths_used_only_here(tmp_path):
+    (tmp_path / "body.md").write_text("from the file")
+    body = tmp_path / "body.md"
+    command = f"cd {tmp_path} && git -C {tmp_path} commit -m 'title' && gh pr create --body-file {body} --title t"
+    prose = "\n".join(p for out in leak.outgoing(command, tmp_path) for p in out.prose)
+    assert str(tmp_path) not in prose
+    assert "from the file" in prose and "'title'" in prose and "--title t" in prose
+
+
 def test_outgoing_follows_cd_in_the_middle_of_the_command(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -118,6 +127,14 @@ def test_hook_returns_model_findings_to_claude_then_asks_the_person_about_the_sa
     assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys, "--no-model") is None
     assert hooked("gh pr create -R me/notes --body 'about client/secret-app'", capsys) is None
     assert hooked("echo hi", capsys) is None
+
+
+def test_hook_lets_body_file_paths_under_the_home_directory_through(hooked, capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(leak, "personal_strings", lambda: [str(tmp_path)])
+    (tmp_path / "body.md").write_text("fine")
+    command = f"gh issue create -R me/public-tool --body-file {tmp_path / 'body.md'}"
+    assert hooked(command, capsys, "--no-model") is None
+    assert hooked(f"gh issue create -R me/public-tool --body 'see {tmp_path}'", capsys, "--no-model") == "deny"
 
 
 def test_hook_skips_a_private_write_after_public_work(hooked, capsys, tmp_path, monkeypatch):

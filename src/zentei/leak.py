@@ -204,9 +204,20 @@ def outgoing(command: str, cwd: Path) -> list[Outgoing]:
     return [_outgoing(command, repo, here, kinds) for (repo, here), kinds in by_repo.items()]
 
 
+def _without_local_paths(command: str) -> str:
+    """The command with the paths it only uses on this machine taken out: body files, `cd` targets and
+    `git -C` directories. They are not sent anywhere, and they often hold the home directory."""
+    spans = [
+        m.span(1) for pattern in (BODY_FILE, CD, GIT_COMMIT, GIT_PUSH) for m in pattern.finditer(command) if m.group(1)
+    ]
+    for start, end in sorted(spans, reverse=True):
+        command = command[:start] + command[end:]
+    return command
+
+
 def _outgoing(command: str, repo: str | None, cwd: Path, kinds: set[str]) -> Outgoing:
     commit, push = "commit" in kinds, "push" in kinds
-    prose = [command]
+    prose = [_without_local_paths(command)]
     for name in BODY_FILE.findall(command):
         path = (cwd / os.path.expanduser(name.strip("'\""))).resolve()
         if path.is_file():
