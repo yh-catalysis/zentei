@@ -6,6 +6,19 @@
 
 記録の形は [docs/01_Data_Model_Decision.md](docs/01_Data_Model_Decision.md)、抜き出し方は [docs/02_Extraction_Decision.md](docs/02_Extraction_Decision.md) にあります。会話の履歴から抜き出す部分は、まだありません。
 
+## インストール
+
+Python 3.14 以上と [uv](https://docs.astral.sh/uv/) が要ります。版は [リリース](https://github.com/yh-catalysis/zentei/releases) から選びます。
+
+```bash
+uv tool install git+https://github.com/yh-catalysis/zentei@v0.1.0
+```
+
+次の機能は、外部のコマンドを使います。
+
+- `recheck`、`harvest`、`leakcheck`（`--no-model` を付けないとき）: [Claude Code](https://claude.com/claude-code) の `claude` コマンド
+- `leakcheck`: 書き込み先が公開リポジトリかどうかと、非公開リポジトリの名前を調べるための、ログイン済みの [GitHub CLI](https://cli.github.com/)（`gh`）
+
 ## 使い方
 
 ```bash
