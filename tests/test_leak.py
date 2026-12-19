@@ -82,6 +82,7 @@ def test_review_keeps_only_quoted_findings():
 @pytest.fixture
 def hooked(tmp_path, monkeypatch):
     monkeypatch.setenv("ZENTEI_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr(leak, "is_public", lambda repo: repo == "me/public-tool")
     monkeypatch.setattr(leak, "private_repos", lambda: CTX.private_repos)
     monkeypatch.setattr(leak, "personal_strings", lambda: CTX.personal)
@@ -93,14 +94,27 @@ def hooked(tmp_path, monkeypatch):
         assert cli.main(["leakcheck", "--hook", *extra]) == 0
         captured = capsys.readouterr()
         run.err = captured.err
-        return json.loads(captured.out)["hookSpecificOutput"]["permissionDecision"] if captured.out else None
+        if not captured.out:
+            return None
+        output = json.loads(captured.out)["hookSpecificOutput"]
+        run.reason = output["permissionDecisionReason"]
+        return output["permissionDecision"]
 
     return run
 
 
-def test_hook_denies_exact_matches_and_asks_about_model_findings(hooked, capsys):
-    assert hooked("gh pr create -R me/public-tool --body 'about client/secret-app'", capsys) == "deny"
+def test_hook_denies_exact_matches_every_time(hooked, capsys):
+    command = "gh pr create -R me/public-tool --body 'about client/secret-app'"
+    assert hooked(command, capsys) == "deny"
+    assert hooked(command, capsys) == "deny"
+
+
+def test_hook_returns_model_findings_to_claude_then_asks_the_person_about_the_same_text(hooked, capsys):
+    assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys) == "deny"
+    assert "「q」: r" in hooked.reason and "利用者に見せ" in hooked.reason
     assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys) == "ask"
+    assert "「q」: r" in hooked.reason and "Yes:" in hooked.reason and "No:" in hooked.reason
+    assert hooked("gh pr create -R me/public-tool --body 'rewritten'", capsys) == "deny"
     assert hooked("gh pr create -R me/public-tool --body 'fine'", capsys, "--no-model") is None
     assert hooked("gh pr create -R me/notes --body 'about client/secret-app'", capsys) is None
     assert hooked("echo hi", capsys) is None

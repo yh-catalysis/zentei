@@ -19,7 +19,7 @@ zentei find 言葉 …            # 言葉を含む前提と判断を、リポ�
 zentei context                # エージェントに読ませる、作業中のリポジトリの要約
 ```
 
-`leakcheck --hook` は Claude Code の PreToolUse フックとして使えます。公開リポジトリへのコミット、push、PR・Issue の作成・編集・コメントを調べます。非公開リポジトリの名前、別のリポジトリの記録、手元のパスなどが一致したら止め、モデルだけが挙げた箇所は利用者に確認を求めます。
+`leakcheck --hook` は Claude Code の PreToolUse フックとして使えます。公開リポジトリへのコミット、push、PR・Issue の作成・編集・コメントを調べます。非公開リポジトリの名前、別のリポジトリの記録、手元のパスなどが一致したら、止めて理由を Claude に返します。モデルだけが挙げた箇所は誤りもありうるので、1回目は止めて理由を Claude に返し、書き直すかこのまま出すかを利用者に尋ねさせます。同じ文章を1時間以内にもう一度出そうとしたときは、Claude ではなく利用者に、このまま公開してよいかを確認画面で尋ねます。確認画面に出す理由は Claude には届かないので、先に Claude に返しています。
 
 ```json
 { "matcher": "Bash", "hooks": [ { "type": "command", "command": "zentei leakcheck --hook", "timeout": 120 } ] }

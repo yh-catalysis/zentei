@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -237,6 +238,28 @@ def _cached(name: str, fetch: Callable[[], Any]) -> Any:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
     return value
+
+
+REPORTED_SECONDS = 60 * 60
+
+
+def _reported_key(repo: str, texts: list[str]) -> str:
+    return hashlib.sha256("\0".join([repo, *texts]).encode("utf-8")).hexdigest()
+
+
+def was_reported(repo: str, texts: list[str]) -> bool:
+    """Whether the same text to the same repository was flagged within the last hour."""
+    path = _cache_dir() / "reported" / _reported_key(repo, texts)
+    return path.exists() and time.time() - path.stat().st_mtime < REPORTED_SECONDS
+
+
+def mark_reported(repo: str, texts: list[str]) -> None:
+    folder = _cache_dir() / "reported"
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        if time.time() - old.stat().st_mtime >= REPORTED_SECONDS:
+            old.unlink(missing_ok=True)
+    (folder / _reported_key(repo, texts)).touch()
 
 
 def _gh(*args: str) -> str:
