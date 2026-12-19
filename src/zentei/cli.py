@@ -351,8 +351,25 @@ def _hook_decision(decision: str, reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": output}, ensure_ascii=False))
 
 
+LEAK_HEAD = "公開リポジトリ {} に出す文章に、公開してはいけない可能性のある箇所があります。"
+
+JUDGED_TO_CLAUDE = """モデルの判定なので誤りもありえます。
+このコマンドは実行していません。指摘した箇所と理由を利用者に見せ、次のどちらにするかを選んでもらってください。
+- 書き直す: 指摘した箇所を、誰にでも当てはまる問題と設計の理由に書き直して実行する。書き直した文章も調べます
+- このまま出す: 同じコマンドを変えずに実行し直す。そのときは確認画面で、このまま公開してよいかを利用者に尋ねます"""
+
+JUDGED_TO_PERSON = """この文章は一度 Claude に差し戻し済みで、Claude は変えずに出そうとしています。
+モデルの判定なので誤りもありえます。
+- Yes: このまま実行し、全世界に公開します
+- No: 実行しません。理由は Claude に伝わらないので、続けて書き直しを頼んでください"""
+
+
 def cmd_leakcheck(args: argparse.Namespace) -> int:
-    """Exact matches are refused; what only the model finds is put to the person, since it can be wrong.
+    """Exact matches are refused. What only the model finds can be wrong, so it is refused once with the
+    findings, for Claude to rewrite or to ask the person; the same text sent again is put to the person.
+
+    A first refusal is what reaches Claude: the reason of an "ask" is shown only to the person, and a
+    "No" there tells Claude nothing.
 
     Anything that keeps the check from running lets the command through: the check must not stop work.
     """
@@ -364,19 +381,23 @@ def cmd_leakcheck(args: argparse.Namespace) -> int:
             found = []
             for out in outs:
                 if out.repo and leak.is_public(out.repo):
-                    found.append((out.repo, *_leak_findings(out.repo, out.prose, out.diff, model)))
+                    found.append((out, *_leak_findings(out.repo, out.prose, out.diff, model)))
+            exact = [(out.repo, ex) for out, ex, _ in found if ex]
+            judged = [(out, ju) for out, _, ju in found if ju]
+            if exact:
+                body = "\n".join(f"{LEAK_HEAD.format(repo)}\n{_report(ex)}" for repo, ex in exact)
+                _hook_decision("deny", f"{body}\nこのコマンドは実行していません。書き直してから実行してください。")
+            elif judged:
+                body = "\n".join(f"{LEAK_HEAD.format(out.repo)}\n{_report(ju)}" for out, ju in judged)
+                fresh = [out for out, _ in judged if not leak.was_reported(out.repo, out.prose + out.diff)]
+                for out in fresh:
+                    leak.mark_reported(out.repo, out.prose + out.diff)
+                if fresh:
+                    _hook_decision("deny", f"{body}\n{JUDGED_TO_CLAUDE}")
+                else:
+                    _hook_decision("ask", f"{body}\n{JUDGED_TO_PERSON}")
         except Exception as e:  # noqa: BLE001 - see the docstring
             print(f"zentei leakcheck: 調べられなかったので通します: {e}", file=sys.stderr)
-            return 0
-        exact = [(repo, ex) for repo, ex, _ in found if ex]
-        judged = [(repo, ju) for repo, _, ju in found if ju]
-        head = "公開リポジトリ {} に出す文章に、公開してはいけない可能性のある箇所があります。"
-        if exact:
-            body = "\n".join(f"{head.format(repo)}\n{_report(ex)}" for repo, ex in exact)
-            _hook_decision("deny", f"{body}\n書き直してから実行してください。")
-        elif judged:
-            body = "\n".join(f"{head.format(repo)}\n{_report(ju)}" for repo, ju in judged)
-            _hook_decision("ask", f"{body}\nモデルの判定なので誤りもありえます。")
         return 0
     repo = args.repo or store.scope_of(Path.cwd())
     if not repo:
